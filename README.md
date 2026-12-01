@@ -58,6 +58,9 @@ How it works:
 - **Closing out a month:** when a new month starts, the app asks how much of last month's leftovers you moved into each fund that has a leftover target, pre-filled with each target. Whatever you don't move rolls into the new month. Tap **Later** to skip for now; a banner on Home stays until you close it out.
 - **Goals:** each fund shows months to its goal on your plan (automatic + target) and at your actual pace (automatic + your average leftover deposits over the last 12 months). A month you saved nothing counts toward that average.
 - **Editing a balance:** change a fund's balance to record a withdrawal (e.g. you spent part of your travel fund) or a correction. This doesn't affect your budget or your saving pace.
+- **🪣 Gets whatever's left:** turn this on for one fund (e.g. Stocks) and the close-out pre-fills it with whatever's left after your targets. It doesn't need a target. Every fund is listed at close-out, so you can also move money into a fund without a target.
+- **Fixing a past close-out:** on a month's History page, tap **Edit what moved from leftovers** in the Savings card. Change the amounts, and the fund balances and the rollover update.
+- **Looking back:** tap a month in History to see its **Savings** card: what went into each fund that month (from leftovers and automatic), how much was left before savings, and how much rolled into the next month. Tap a fund on the Savings tab to see its history, month by month.
 - **☆ Show on Home:** tap the star on a fund to list it on the Home screen. Tap it again to hide it.
 
 Fund balances are kept indefinitely. Only their month-by-month history is trimmed to the last 12 months.

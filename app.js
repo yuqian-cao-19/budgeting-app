@@ -182,6 +182,8 @@ const activeFunds = (kind) =>
   db.funds.filter((f) => !f.deleted && (!kind || (kind === 'flex' ? f.target > 0 : f.auto > 0)));
 const fundBalance = (f) => db.fundTx.reduce((sum, t) => (t.fundId === f.id ? sum + t.amount : sum), f.base);
 const savingsTargets = () => activeFunds('flex').reduce((sum, f) => sum + f.target, 0);
+// The fund that gets whatever's left after the targets when you close out a month (at most one).
+const restFund = () => activeFunds().find((f) => f.rest);
 // Money moved from a month's leftovers into flexible savings when that month was closed out.
 const depositsFrom = (key) => db.fundTx.reduce((sum, t) => (t.kind === 'deposit' && t.month === key ? sum + t.amount : sum), 0);
 
@@ -363,7 +365,7 @@ function startup() {
   ensureMonths();
   applyAutoSavings();
   // With no flexible funds there's nothing to close out, so past months close on their own.
-  if (!activeFunds('flex').length) Object.keys(db.months).forEach((k) => { if (k < monthKey()) db.months[k].closed = true; });
+  if (!activeFunds('flex').length && !restFund()) Object.keys(db.months).forEach((k) => { if (k < monthKey()) db.months[k].closed = true; });
   prune();
   save();
   if (ui.month < db.startMonth || ui.month > monthKey()) ui.month = monthKey();
@@ -714,6 +716,7 @@ function monthView() {
             <span class="row-amt pos">+${fmt(i.amount)}</span>
           </button>`).join('')}
       </section>` : ''}
+    ${monthSavingsCard(key, s)}
     ${breakdownCard(key, s)}
     </div><div class="col">
     <section class="card">
@@ -876,6 +879,7 @@ function fundCard(f) {
   const tags = [
     f.auto ? `<span class="tag">🔁&nbsp; Automatic ${fmtShort(f.auto)}/mo</span>` : '',
     f.target ? `<span class="tag">🎯&nbsp; From leftovers ${fmtShort(f.target)}/mo</span>` : '',
+    f.rest ? `<span class="tag">🪣&nbsp; Gets whatever's left</span>` : '',
   ].join('');
   let goal = '';
   if (f.goal) {
@@ -1256,43 +1260,125 @@ function fundSheet(f) {
     <label class="lbl">🎯 From leftovers each month <small>flexible target · optional</small></label>
     ${moneyInput('fund-target', f?.target)}
     <p class="hint">Set aside from your Left to spend. At the end of the month you confirm how much you actually moved.</p>
+    <label class="switch-row">
+      <span><b>🪣 Gets whatever's left</b><span class="hint">At the end of the month, whatever's left after your targets goes here.${restFund() && restFund() !== f ? ` Turning this on turns it off for ${esc(restFund().name)}.` : ''}</span></span>
+      <input type="checkbox" id="fund-rest" ${f?.rest ? 'checked' : ''}>
+      <span class="switch"></span>
+    </label>
     <label class="lbl">Savings goal <small>optional</small></label>
     ${moneyInput('fund-goal', f?.goal, 'e.g. 1500')}
     <label class="lbl">${f ? 'Current balance' : 'Starting balance'}</label>
     ${moneyInput('fund-balance', f ? fundBalance(f) : 0)}
     <button class="primary" data-action="save-fund" data-id="${f ? f.id : ''}">Save</button>
     ${f ? `<button class="danger-btn" data-action="delete-fund" data-id="${f.id}">Delete fund</button>` : ''}
+    ${f ? fundHistory(f) : ''}
   `, f ? null : 'fund-name');
+}
+
+// What went into each fund for a month: moved from leftovers at close-out, and automatic transfers.
+function monthSavingsCard(key, s) {
+  const byFund = new Map();
+  for (const t of db.fundTx) {
+    if (t.month !== key || (t.kind !== 'deposit' && t.kind !== 'auto')) continue;
+    const f = byFund.get(t.fundId) || { deposit: 0, auto: 0 };
+    f[t.kind] += t.amount;
+    byFund.set(t.fundId, f);
+  }
+  const m = db.months[key];
+  const pending = key < monthKey() && !m.closed;
+  const editable = key < monthKey() && m.closed && activeFunds().length;
+  if (!byFund.size && !pending && !editable) return '';
+  const total = [...byFund.values()].reduce((sum, f) => sum + f.deposit + f.auto, 0);
+  const rows = [...byFund].sort((a, b) => (b[1].deposit + b[1].auto) - (a[1].deposit + a[1].auto)).map(([id, amt]) => {
+    const f = db.funds.find((x) => x.id === id) || { name: 'Deleted fund', emoji: '💰' };
+    const how = [amt.deposit && `${fmtShort(amt.deposit)} from leftovers`, amt.auto && `${fmtShort(amt.auto)} automatic`].filter(Boolean).join(' + ');
+    return `
+      <div class="row">
+        <span class="emoji">${f.emoji}</span>
+        <span class="row-main"><span class="row-title">${esc(f.name)}</span><span class="row-sub wrap">${how}</span></span>
+        <span class="row-amt pos">+${fmt(amt.deposit + amt.auto)}</span>
+      </div>`;
+  }).join('');
+  // Leftovers that weren't moved roll into the next month's budget.
+  const rolled = s.remaining - s.saved;
+  const summary = key < monthKey() && m.closed
+    ? `<p class="hint">${fmt(s.remaining)} was left before savings: ${fmt(s.saved)} moved from leftovers, ${fmtLeft(rolled)} rolled into ${monthLabel(addMonths(key, 1)).split(' ')[0]}. Automatic transfers are already taken out of your budget.</p>` : '';
+  return `
+    <section class="card">
+      <h2>Savings <small>+${fmt(total)}</small></h2>
+      ${rows}
+      ${summary}
+      ${!byFund.size ? '<p class="empty">Nothing moved to savings.</p>' : ''}
+      ${pending ? `<button class="add-row" data-action="close-month" data-month="${key}">🐷 Close out ${monthLabel(key).split(' ')[0]}: move leftovers to savings</button>`
+        : editable ? `<button class="add-row" data-action="close-month" data-month="${key}">Edit what moved from leftovers</button>` : ''}
+    </section>`;
+}
+
+// Everything that changed a fund's balance, newest first, grouped by the month it was for.
+function fundHistory(f) {
+  const label = { deposit: 'From leftovers', auto: 'Automatic', adjust: 'Balance edited', initial: 'Starting balance' };
+  const txs = db.fundTx.filter((t) => t.fundId === f.id && t.amount).sort((a, b) => b.month.localeCompare(a.month) || b.date.localeCompare(a.date));
+  if (!txs.length) return '';
+  return `
+    <label class="lbl">History</label>
+    ${txs.map((t) => `
+      <div class="row">
+        <span class="row-main"><span class="row-title">${monthLabel(t.month)}</span><span class="row-sub">${label[t.kind] || ''}</span></span>
+        <span class="row-amt ${t.amount < 0 ? 'neg' : 'pos'}">${t.amount < 0 ? '−' : '+'}${fmt(Math.abs(t.amount))}</span>
+      </div>`).join('')}`;
 }
 
 let closingMonth = null;
 
+// What you moved from a month's leftovers into each fund: fundId -> cents.
+function movedIn(key) {
+  const moved = new Map();
+  for (const t of db.fundTx) if (t.kind === 'deposit' && t.month === key) moved.set(t.fundId, (moved.get(t.fundId) || 0) + t.amount);
+  return moved;
+}
+
+// Closing out a month, or changing what you moved after closing it. Every fund is listed: those with a
+// target first, then the rest, with the "whatever's left" fund last.
 function closeMonthSheet(key) {
   closingMonth = key;
   const s = stats(key);
   const next = monthLabel(addMonths(key, 1));
-  // Pre-fill each fund with its target, in list order, until the leftovers run out.
+  const editing = !!db.months[key].closed;
+  const moved = movedIn(key);
+  const funds = activeFunds();
+  // Funds you'd since deleted still show if they got money that month, so it can be corrected.
+  for (const id of moved.keys()) if (!funds.some((f) => f.id === id)) funds.push(db.funds.find((f) => f.id === id));
+  const order = (f) => (f.rest ? 2 : f.target ? 0 : 1);
+  funds.sort((a, b) => order(a) - order(b));
+  // New close-out: each target in order until the leftovers run out, then whatever's left to that fund.
   let left = Math.max(0, s.remaining);
-  const rows = activeFunds('flex').map((f) => {
+  const prefill = new Map(funds.map((f) => {
     const value = Math.min(f.target, left);
     left -= value;
+    return [f.id, value];
+  }));
+  if (restFund()) prefill.set(restFund().id, prefill.get(restFund().id) + left);
+  const rows = funds.map((f) => {
+    const value = editing ? moved.get(f.id) || 0 : prefill.get(f.id) || 0;
+    const sub = [f.target && `Target ${fmt(f.target)}`, f.rest && "Gets whatever's left", f.deleted && 'Deleted fund'].filter(Boolean).join(' · ') || 'No target';
     return `
       <label class="close-row">
         <span class="emoji">${f.emoji}</span>
-        <span class="row-main"><span class="row-title">${esc(f.name)}</span><span class="row-sub">Target ${fmt(f.target)}</span></span>
+        <span class="row-main"><span class="row-title">${esc(f.name)}</span><span class="row-sub">${sub}</span></span>
         <span class="money-field small"><span>$</span><input data-close-fund="${f.id}" inputmode="decimal" placeholder="0" value="${toInput(value)}" autocomplete="off"></span>
       </label>`;
   });
   openSheet(`
-    <h2>Close out ${monthLabel(key)}</h2>
+    <h2>${editing ? `Edit ${monthLabel(key).split(' ')[0]} savings` : `Close out ${monthLabel(key)}`}</h2>
     <p class="hint">${s.remaining >= 0
-      ? `You had <b>${fmt(s.remaining)}</b> left. How much did you move into each fund?`
+      ? `You had <b>${fmt(s.remaining)}</b> left. How much ${editing ? 'did you actually move' : 'did you move'} into each fund?`
       : `You went over by <b>${fmt(-s.remaining)}</b>, so there's nothing to save. The overspend carries into ${next}.`}</p>
+    ${!funds.length ? '<p class="empty">Add a fund on the Savings tab first.</p>' : ''}
     <div class="close-list">${rows.join('')}</div>
     <div class="sheet-footer">
       <p class="close-remain" id="close-remain"></p>
       <button class="primary" id="close-save" data-action="confirm-close">Confirm</button>
-      <button class="text-btn" data-action="close">Later</button>
+      <button class="text-btn" data-action="close">${editing ? 'Cancel' : 'Later'}</button>
     </div>
   `);
   updateCloseForm();
@@ -2659,8 +2745,10 @@ const actions = {
     const target = parseAmount(val('fund-target'));
     if (auto && !f.auto) f.autoThrough = monthKey(); // first automatic deposit is next month
     if (target && !f.target) f.targetSince = monthKey(); // actual pace is measured from here
+    const rest = document.getElementById('fund-rest').checked;
+    if (rest) db.funds.forEach((x) => { if (x !== f) x.rest = false; }); // only one fund gets what's left
     Object.assign(f, {
-      name, auto, target,
+      name, auto, target, rest,
       emoji: val('fund-emoji').trim() || '💰',
       goal: parseAmount(val('fund-goal')),
     });
@@ -2678,6 +2766,9 @@ const actions = {
   'close-month': (el) => closeMonthSheet(el.dataset.month),
   'confirm-close'() {
     const key = closingMonth;
+    const editing = !!db.months[key].closed;
+    // Editing replaces what was moved before; the fund balances follow.
+    db.fundTx = db.fundTx.filter((t) => !(t.kind === 'deposit' && t.month === key));
     let total = 0;
     $sheetBody.querySelectorAll('[data-close-fund]').forEach((input) => {
       const amount = parseAmount(input.value);
@@ -2686,7 +2777,7 @@ const actions = {
       db.fundTx.push({ id: uid(), fundId: input.dataset.closeFund, month: key, date: `${addMonths(key, 1)}-01`, amount, kind: 'deposit' });
     });
     db.months[key].closed = true;
-    commit(total ? `Moved ${fmt(total)} to savings` : `${monthLabel(key)} closed out`);
+    commit(editing ? `${monthLabel(key)} savings updated` : total ? `Moved ${fmt(total)} to savings` : `${monthLabel(key)} closed out`);
     const next = unclosedMonth();
     if (next) closeMonthSheet(next);
   },

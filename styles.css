@@ -398,3 +398,4 @@ textarea.text { resize: none; line-height: 1.4; word-break: break-all; }
   font-weight: 600; font-size: 14px; white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
 }
 .toast.show { transform: translate(-50%, 0); opacity: 1; visibility: visible; transition: transform .25s, opacity .25s; }
+.row-sub.wrap { white-space: normal; }
