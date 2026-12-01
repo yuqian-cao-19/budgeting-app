@@ -67,7 +67,8 @@ const esc = (s) =>
 function freshDb() {
   return {
     version: 1,
-    budget: 0,
+    budget: 0, // the sum of budgetParts
+    budgetParts: [], // where the monthly budget comes from: { id, name, amount }
     categories: DEFAULT_CATEGORIES.map((c) => ({ id: uid(), deleted: false, ...c })),
     months: {}, // 'YYYY-MM' -> { budget, fixed: { catId: cents } }
     expenses: [], // { id, date, catId, amount, split, note, createdAt }
@@ -152,8 +153,16 @@ const expensesIn = (key) => db.expenses.filter((e) => e.date.startsWith(key));
 function newMonth() {
   return {
     budget: db.budget,
+    parts: db.budgetParts.map((p) => ({ ...p })), // what the budget was made of that month
     fixed: Object.fromEntries(activeCats('fixed').map((c) => [c.id, c.amount || 0])),
   };
+}
+
+// The monthly budget is the sum of its sources. Changes apply to this month and the ones after.
+function saveBudgetParts() {
+  db.budget = db.budgetParts.reduce((sum, p) => sum + p.amount, 0);
+  Object.assign(db.months[monthKey()], { budget: db.budget, parts: db.budgetParts.map((p) => ({ ...p })) });
+  save();
 }
 
 // Extra income added to one month: [{ id, name, amount }].
@@ -336,6 +345,8 @@ function startup() {
   db.myName ||= '';
   db.settlements ||= {}; // 'YYYY-MM' -> { date, partner, net, mine, theirs, mineItems, theirItems }
   db.catMap ||= {}; // partner's category name (lowercase) -> your category id
+  // The budget used to be one number; it's now a list of sources that add up to it.
+  if (!db.budgetParts?.length) db.budgetParts = [{ id: uid(), name: db.budget ? 'Income' : '', amount: db.budget || 0 }];
   db.widget ||= { savings: true, spent: true, perDay: false, daysLeft: false }; // Android widget extras
   if (!('savings' in db.widget)) { // the 3×1 widget used to show Budget here
     db.widget.savings = db.widget.budget ?? true;
@@ -390,7 +401,8 @@ function budgetSheet() {
   openSheet(`
     <h2>${monthLabel(key).split(' ')[0]} budget</h2>
     <div class="sync-box">
-      ${row('Monthly budget', fmt(s.budget))}
+      ${(m.parts?.length > 1 && m.parts.reduce((sum, p) => sum + p.amount, 0) === s.budget
+        ? m.parts.map((p) => row(esc(p.name || 'Income'), fmt(p.amount))) : [row('Monthly budget', fmt(s.budget))]).join('')}
       ${s.carry ? row(`${s.carry < 0 ? 'Overspent' : 'Rolled over'} from ${monthLabel(addMonths(key, -1)).split(' ')[0]}`, `${s.carry < 0 ? '−' : '+'}${fmt(Math.abs(s.carry))}`) : ''}
     </div>
     <label class="lbl">Extra income this month</label>
@@ -711,14 +723,18 @@ function monthView() {
     ${mineSplit.length || theirs.length ? `
       <section class="card settle-list">
         <h2>Split charges <small>your half counts</small></h2>
-        <h3>You paid <small>${mineSplit.length}</small></h3>
+        <h3>You paid <small>${mineSplit.length}</small>${splitTotal(mineSplit.map((e) => [0, e.amount, , , , e.amount - counted(e)]), `${partner} owes`)}</h3>
         ${mineSplit.length ? expenseRows(mineSplit) : '<p class="empty">No split charges.</p>'}
-        <h3>${partner} paid <small>${theirs.length}</small></h3>
+        <h3>${partner} paid <small>${theirs.length}</small>${splitTotal(theirs.map(({ item }) => item), 'you owe')}</h3>
         ${theirs.length ? theirs.map(({ item, i }) => partnerRow(item, key, i)).join('') : '<p class="empty">No split charges.</p>'}
       </section>` : ''}
     ${fixedCard(key)}
     </div></div>`;
 }
+
+// Right side of a "… paid" heading: the full amount paid, and how much of it the other person owes.
+const splitTotal = (items, owesLabel) => (items.length ? `
+  <span class="split-total">${fmt(items.reduce((sum, [, a]) => sum + a, 0))}<span>${owesLabel} ${fmt(owedSum(items))}</span></span>` : '');
 
 const itemDate = (key, day) => {
   const [y, m] = key.split('-').map(Number);
@@ -942,9 +958,15 @@ function settingsView() {
   return `
     <header class="page-head"><h1>Settings</h1></header>
     <section class="card">
-      <h2>Monthly budget</h2>
-      <div class="money-field"><span>$</span><input id="budget" inputmode="decimal" placeholder="0.00" value="${toInput(db.budget)}" autocomplete="off"></div>
-      <p class="hint">Your total for the month, including fixed bills. Changes apply to this month and every month after.</p>
+      <h2>Monthly budget <small id="budget-total">${fmt(db.budget)} total</small></h2>
+      ${db.budgetParts.map((p, i) => `
+        <div class="budget-part">
+          <input class="text" data-part-name="${p.id}" placeholder="${i ? 'Source (e.g. Side job)' : 'Source (e.g. Salary)'}" maxlength="30" value="${esc(p.name)}" autocomplete="off">
+          <div class="money-field"><span>$</span><input data-part-amt="${p.id}" inputmode="decimal" placeholder="0.00" value="${toInput(p.amount)}" autocomplete="off"></div>
+          ${db.budgetParts.length > 1 ? `<button class="icon-btn part-del" data-action="del-part" data-id="${p.id}" aria-label="Remove ${esc(p.name || 'this source')}">×</button>` : ''}
+        </div>`).join('')}
+      <button class="add-row" data-action="add-part">+ Add another source</button>
+      <p class="hint">Where your monthly budget comes from, like salary and a side job. The total includes your fixed bills. Changes apply to this month and every month after. For a one-off bonus, tap Budget on Home instead.</p>
     </section>
     <section class="card">
       <h2>Import from Chase</h2>
@@ -1963,7 +1985,7 @@ function renderSettle() {
     <h2>Settle up</h2>
     ${nav}
     ${doneNote}
-    <p class="settle-summary">You paid <b>${fmt(mineTotal)}</b> in ${mine.length} split expense${mine.length === 1 ? '' : 's'}, so your partner owes you <b>${fmt(owedSum(mine))}</b> before their side.</p>
+    ${settleBalance(key, mine, mineTotal)}
     ${db.myName ? '' : `
       <label class="lbl">Your name <small>shown on your partner's phone</small></label>
       <input id="my-name" class="text" style="margin-top:0" placeholder="Your name" maxlength="30" autocomplete="off">`}
@@ -1982,6 +2004,31 @@ function renderSettle() {
       ${qrButtons}
       <p class="hint">Each of you scans the other's code so both phones see the same total. Only the person who paid logs a split expense. To settle without meeting, set up <b>Partner sync</b> in Settings.</p>`}`);
   if (syncOn()) refreshSyncStatus();
+}
+
+// The start screen's summary: the same final amount as the card on Home, with how it adds up.
+function settleBalance(key, mine, mineTotal) {
+  const bal = monthBalance(key);
+  const name = esc(partnerLabel(key));
+  const yours = `You paid <b>${fmt(mineTotal)}</b> in ${mine.length} split charge${mine.length === 1 ? '' : 's'}`;
+  if (!bal) {
+    return `<p class="settle-summary">${yours}, so ${name === 'Your partner' ? 'your partner' : name} owes you <b>${fmt(owedSum(mine))}</b> for yours.
+      Once ${name === 'Your partner' ? 'they upload' : `${name} uploads`}, your share of their split charges is subtracted.</p>`;
+  }
+  const { toMe, toThem, net, rec, settledNow, owed } = bal;
+  const headline = settledNow ? (!net ? 'You were even' : net > 0 ? `${name} paid you` : `You paid ${name}`)
+    : !owed ? "You're even" : owed > 0 ? `${name} owes you` : `You owe ${name}`;
+  const amount = settledNow ? Math.abs(net) : Math.abs(owed);
+  return `
+    <div class="settle-result ${!settledNow && owed < 0 ? 'neg' : ''}">
+      <div class="hero-label">${headline}</div>
+      ${amount ? `<div class="settle-amount">${fmt(amount)}</div>` : ''}
+      <div class="settle-math">
+        <div>${name}'s share of your ${fmt(mineTotal)} <b>+${fmt(toMe)}</b></div>
+        <div>Your share of ${name}'s ${fmt(bal.theirTotal)} <b>−${fmt(toThem)}</b></div>
+        ${rec && !settledNow ? `<div>Already settled <b>${net - owed < 0 ? '+' : '−'}${fmt(Math.abs(rec.net))}</b></div>` : ''}
+      </div>
+    </div>`;
 }
 
 function openSettle() {
@@ -2173,17 +2220,32 @@ function whenText(ms) {
 
 // Under Budget / Fixed / Spent, in the same style: your half of your partner's split expenses (already taken
 // out of Left to spend), who owes whom, and when the partner's numbers were last checked.
+// Who owes whom for a month, counting both people's split charges: what you're owed for yours minus what
+// you owe for theirs. After settling, owed is only what's changed since. Null until your partner's charges
+// are on this phone (their upload, or the month's settlement).
+function monthBalance(key) {
+  const c = syncConf().partners?.[key];
+  const rec = db.settlements[key];
+  const theirs = c?.items || rec?.theirItems;
+  if (!theirs) return null;
+  const mine = splitItems(key);
+  const toMe = owedSum(mine);
+  const toThem = owedSum(theirs);
+  const net = toMe - toThem;
+  const settledNow = !!rec && rec.mine === mine.reduce((sum, [, a]) => sum + a, 0)
+    && rec.theirs === theirs.reduce((sum, [, a]) => sum + a, 0) && rec.net === net;
+  return { toMe, toThem, net, rec, settledNow, theirTotal: theirs.reduce((sum, [, a]) => sum + a, 0), owed: rec ? net - rec.net : net };
+}
+
 function partnerStatsCard(key, s) {
   const c = syncConf().partners?.[key];
   const rec = db.settlements[key];
   const name = esc(c?.name || rec?.partner || syncConf().partnerName || 'Partner');
-  const theirItems = c?.items || rec?.theirItems;
+  const bal = monthBalance(key);
   let owedValue = '—';
   let owedLabel = 'Balance';
-  if (theirItems) {
-    const b = settleBreakdown(name, key, splitItems(key), theirItems);
-    const settledNow = rec && rec.mine === b.mineTotal && rec.theirs === b.theirTotal && rec.net === b.net;
-    const owed = rec ? b.net - rec.net : b.net; // after settling, only what's changed since then
+  if (bal) {
+    const { settledNow, owed } = bal;
     if (settledNow) [owedValue, owedLabel] = ['✓', 'Settled'];
     else if (!owed) [owedValue, owedLabel] = ['$0', 'Even'];
     else [owedValue, owedLabel] = [fmtShort(Math.abs(owed)), owed > 0 ? `${name} owes you` : `You owe ${name}`];
@@ -2501,6 +2563,19 @@ const actions = {
     db.expenses = db.expenses.filter((e) => e.id !== el.dataset.id);
     commit('Expense deleted');
   },
+  'add-part'() {
+    db.budgetParts.push({ id: uid(), name: '', amount: 0 });
+    saveBudgetParts();
+    render();
+    document.querySelector(`[data-part-name="${db.budgetParts.at(-1).id}"]`)?.focus();
+  },
+  'del-part'(el) {
+    const p = db.budgetParts.find((x) => x.id === el.dataset.id);
+    if (p.amount && !confirm(`Remove ${p.name || 'this source'} (${fmt(p.amount)}) from your budget?`)) return;
+    db.budgetParts = db.budgetParts.filter((x) => x !== p);
+    saveBudgetParts();
+    render();
+  },
   'open-budget': () => budgetSheet(),
   'add-income': () => incomeSheet(null),
   'edit-income': (el) => incomeSheet(el.dataset.id),
@@ -2793,10 +2868,13 @@ document.addEventListener('change', (ev) => {
       toast('Backup saved to Downloads. Future ones happen on their own.');
     }
   }
-  if (ev.target.id === 'budget') {
-    db.budget = parseAmount(ev.target.value);
-    db.months[monthKey()].budget = db.budget;
-    save();
+  const { partName, partAmt } = ev.target.dataset;
+  if (partName || partAmt) {
+    const p = db.budgetParts.find((x) => x.id === (partName || partAmt));
+    if (partName) p.name = ev.target.value.trim();
+    else p.amount = Math.max(0, parseAmount(ev.target.value));
+    saveBudgetParts();
+    document.getElementById('budget-total').textContent = `${fmt(db.budget)} total`;
     toast('Budget saved');
   }
 });

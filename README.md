@@ -33,6 +33,10 @@ How the import handles charges:
 
 The file is read on your phone and never uploaded anywhere.
 
+## Monthly budget sources
+
+In **Settings → Monthly budget**, list where your budget comes from, e.g. **Salary** $3,500 and **Side job** $650. Tap **+ Add another source** for more, or **×** to remove one. The total is your monthly budget, and changes apply to this month and every month after. Tap **Budget** on Home to see the sources for the month you're viewing.
+
 ## Extra income (bonus, side income)
 
 Got a bonus or earned extra one month? On Home, tap **Budget** (in the Budget / Fixed / Spent card), then **+ Add extra income**, and enter the amount and what it's from. It's added to that month only:

@@ -107,6 +107,10 @@ main {
 .tap-stat { cursor: pointer; }
 .stat-extra { font-style: normal; font-weight: 700; color: var(--accent); }
 .budget-total { margin-top: 12px; }
+.budget-part { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.budget-part .text { flex: 1.2; min-width: 0; margin: 0; }
+.budget-part .money-field { flex: 1; min-width: 0; }
+.part-del { flex: none; width: 36px; height: 36px; font-size: 20px; color: var(--muted); }
 .who-chips { flex-wrap: nowrap; gap: 6px; }
 .who-chips .chip { flex: 1 1 auto; padding: 10px 8px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .share-field { display: none; align-items: center; gap: 12px; margin-top: 10px; }
@@ -284,6 +288,8 @@ main {
 .settle-math b { color: var(--text); }
 .settle-list h3 { margin: 18px 0 2px; font-size: 15px; display: flex; gap: 8px; align-items: baseline; }
 .settle-list h3 small { color: var(--muted); font-weight: 400; }
+.split-total { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
+.split-total span { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
 .settle-list h3 + .row { border-top: 0; }
 textarea.text { resize: none; line-height: 1.4; word-break: break-all; }
 
